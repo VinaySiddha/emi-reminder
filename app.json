@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "emi-reminder",
+    "name": "EMI Reminder",
     "slug": "emi-reminder",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,21 +8,30 @@
     "scheme": "emireminder",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.emireminder.app",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Use Face ID to unlock your EMI Reminder schedule."
+      }
     },
     "android": {
+      "package": "com.emireminder.app",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#1F4FD8",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
-    },
-    "web": {
-      "bundler": "metro",
-      "output": "server",
-      "favicon": "./assets/images/favicon.png"
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.USE_BIOMETRIC"
+      ],
+      "blockedPermissions": [
+        "android.permission.INTERNET"
+      ]
     },
     "plugins": [
       "expo-router",
@@ -33,7 +42,17 @@
           "resizeMode": "contain",
           "backgroundColor": "#ffffff"
         }
-      ]
+      ],
+      "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "color": "#1F4FD8"
+        }
+      ],
+      "expo-local-authentication",
+      "expo-document-picker",
+      "expo-sharing"
     ],
     "experiments": {
       "typedRoutes": true

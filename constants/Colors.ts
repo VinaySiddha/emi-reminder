@@ -1,19 +1,18 @@
-const tintColorLight = '#2f95dc';
-const tintColorDark = '#fff';
+import { DarkTheme, LightTheme } from '@/src/theme/colors';
 
 export default {
   light: {
-    text: '#000',
-    background: '#fff',
-    tint: tintColorLight,
-    tabIconDefault: '#ccc',
-    tabIconSelected: tintColorLight,
+    text: LightTheme.text,
+    background: LightTheme.background,
+    tint: LightTheme.primary,
+    tabIconDefault: LightTheme.textMuted,
+    tabIconSelected: LightTheme.primary,
   },
   dark: {
-    text: '#fff',
-    background: '#000',
-    tint: tintColorDark,
-    tabIconDefault: '#ccc',
-    tabIconSelected: tintColorDark,
+    text: DarkTheme.text,
+    background: DarkTheme.background,
+    tint: DarkTheme.primary,
+    tabIconDefault: DarkTheme.textMuted,
+    tabIconSelected: DarkTheme.primary,
   },
 };
