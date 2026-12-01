@@ -1,11 +1,14 @@
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { useFonts } from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { AppState } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
 
 import { useColorScheme } from '@/components/useColorScheme';
+import { requestNotificationPermissions } from '@/src/notifications/scheduler';
+import { useAppStore } from '@/src/store/useAppStore';
 
 export {
   ErrorBoundary,
@@ -18,21 +21,43 @@ export const unstable_settings = {
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
-  const [loaded, error] = useFonts({
+  const [fontsLoaded, error] = useFonts({
     SpaceMono: require('../assets/fonts/SpaceMono-Regular.ttf'),
   });
+  const initialized = useAppStore((s) => s.initialized);
+  const loadFromDb = useAppStore((s) => s.loadFromDb);
+  const refreshNotifications = useAppStore((s) => s.refreshNotifications);
+  const appStateRef = useRef<string>(AppState.currentState ?? 'active');
 
   useEffect(() => {
     if (error) throw error;
   }, [error]);
 
   useEffect(() => {
-    if (loaded) {
+    (async () => {
+      await loadFromDb();
+      await requestNotificationPermissions();
+      await refreshNotifications();
+    })();
+  }, [loadFromDb, refreshNotifications]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (appStateRef.current.match(/inactive|background/) && nextState === 'active') {
+        refreshNotifications();
+      }
+      appStateRef.current = nextState;
+    });
+    return () => sub.remove();
+  }, [refreshNotifications]);
+
+  useEffect(() => {
+    if (fontsLoaded && initialized) {
       SplashScreen.hideAsync();
     }
-  }, [loaded]);
+  }, [fontsLoaded, initialized]);
 
-  if (!loaded) {
+  if (!fontsLoaded || !initialized) {
     return null;
   }
 

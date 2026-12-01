@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 
+import { BatteryOptimizationCard } from '@/src/components/BatteryOptimizationCard';
 import { InstallmentDetailSheet } from '@/src/components/InstallmentDetailSheet';
 import { InstallmentRow } from '@/src/components/InstallmentRow';
 import { NextDueCard } from '@/src/components/NextDueCard';
@@ -22,7 +23,7 @@ import { formatINRCompact } from '@/src/utils/format';
 export default function HomeScreen() {
   const theme = useAppTheme();
   const router = useRouter();
-  const { loan, installments, toggleInstallmentPaid } = useAppStore();
+  const { loan, installments, settings, toggleInstallmentPaid, updateAppSettings } = useAppStore();
   const [selected, setSelected] = useState<Installment | null>(null);
 
   const unpaid = useMemo(() => installments.filter((i) => !i.paid), [installments]);
@@ -128,6 +129,12 @@ export default function HomeScreen() {
         <ProgressBar
           progress={installments.length > 0 ? paidCount / installments.length : 0}
         />
+
+        {!settings.battery_prompt_shown && (
+          <BatteryOptimizationCard
+            onDismiss={() => updateAppSettings({ battery_prompt_shown: true })}
+          />
+        )}
 
         {/* Upcoming List */}
         {upcomingRest.length > 0 && (
