@@ -23,37 +23,52 @@ export function NextDueCard({ installment, onMarkPaid, onPress }: NextDueCardPro
   const theme = useAppTheme();
   const days = daysUntilDue(installment.due_date);
 
-  const cardColor =
+  const accent =
     days < 0 ? theme.danger : days <= 3 ? theme.warning : theme.primary;
+  const accentSoft =
+    days < 0 ? theme.dangerSoft : days <= 3 ? theme.warningSoft : theme.primarySoft;
 
   return (
     <Pressable
       onPress={() => onPress?.(installment)}
-      style={[styles.card, { backgroundColor: cardColor }]}
+      style={[
+        styles.card,
+        {
+          backgroundColor: theme.surface,
+          borderColor: accent,
+        },
+      ]}
       accessibilityRole="button"
       accessibilityLabel={`Next due ${formatINR(installment.total_amt_due)} on ${formatFullDate(installment.due_date)}`}
     >
       <View style={styles.topRow}>
-        <Text style={styles.eyebrow}>{days < 0 ? 'OVERDUE' : 'NEXT DUE'}</Text>
-        <View style={styles.badge}>
-          <Text style={styles.badgeText}>{formatDueCountdown(days)}</Text>
+        <View style={[styles.eyebrowPill, { backgroundColor: accentSoft }]}>
+          <View style={[styles.eyebrowDot, { backgroundColor: accent }]} />
+          <Text style={[styles.eyebrow, { color: accent }]}>
+            {days < 0 ? 'OVERDUE' : 'NEXT DUE'}
+          </Text>
+        </View>
+        <View style={[styles.badge, { backgroundColor: theme.surfaceSecondary }]}>
+          <Text style={[styles.badgeText, { color: theme.text }]}>{formatDueCountdown(days)}</Text>
         </View>
       </View>
 
-      <Text style={styles.amount}>{formatINR(installment.total_amt_due)}</Text>
+      <Text style={[styles.amount, { color: theme.text }]}>
+        {formatINR(installment.total_amt_due)}
+      </Text>
 
-      <Text style={styles.meta}>
+      <Text style={[styles.meta, { color: theme.textSecondary }]}>
         {formatFullDate(installment.due_date)} · {KIND_LABEL[installment.kind]}
       </Text>
 
       <Pressable
         onPress={() => onMarkPaid(installment)}
-        style={styles.payButton}
+        style={[styles.payButton, { backgroundColor: accent }]}
         accessibilityRole="button"
         accessibilityLabel="Mark as paid"
       >
-        <Ionicons name="checkmark-circle-outline" size={18} color={cardColor} />
-        <Text style={[styles.payButtonText, { color: cardColor }]}>Mark as paid</Text>
+        <Ionicons name="checkmark-circle-outline" size={18} color="#FFFFFF" />
+        <Text style={styles.payButtonText}>Mark as paid</Text>
       </Pressable>
     </Pressable>
   );
@@ -61,7 +76,8 @@ export function NextDueCard({ installment, onMarkPaid, onPress }: NextDueCardPro
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 16,
+    borderRadius: 22,
+    borderWidth: 1,
     padding: 20,
     gap: 10,
   },
@@ -70,32 +86,40 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
   },
+  eyebrowPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  eyebrowDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
   eyebrow: {
-    color: 'rgba(255,255,255,0.85)',
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
   badge: {
-    backgroundColor: 'rgba(255,255,255,0.2)',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
   },
   badgeText: {
-    color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '600',
   },
   amount: {
-    color: '#FFFFFF',
-    fontSize: 32,
+    fontSize: 34,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
-    marginTop: 2,
+    marginTop: 4,
   },
   meta: {
-    color: 'rgba(255,255,255,0.9)',
     fontSize: 14,
     fontWeight: '500',
   },
@@ -104,14 +128,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 10,
+    borderRadius: 999,
     paddingVertical: 11,
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     marginTop: 6,
     alignSelf: 'flex-start',
   },
   payButtonText: {
+    color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '700',
   },

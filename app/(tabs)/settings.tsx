@@ -1,7 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
-import * as LocalAuthentication from 'expo-local-authentication';
 import { useRouter } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import React, { useCallback, useEffect, useState } from 'react';
@@ -15,6 +14,7 @@ import {
   StyleSheet,
   Switch,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 
@@ -23,6 +23,7 @@ import {
   getNotificationPermissionStatus,
   requestNotificationPermissions,
 } from '@/src/notifications/scheduler';
+import { getPersonalApiKey, setPersonalApiKey } from '@/src/pdf/smartImport';
 import { useAppStore } from '@/src/store/useAppStore';
 import { useAppTheme } from '@/src/theme/useAppTheme';
 
@@ -50,10 +51,17 @@ export default function SettingsScreen() {
   const [timeModalOpen, setTimeModalOpen] = useState(false);
   const [hourInput, setHourInput] = useState(9);
   const [minuteInput, setMinuteInput] = useState(0);
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [hasPersonalKey, setHasPersonalKey] = useState(false);
 
   const checkHealth = useCallback(async () => {
-    const status = await getNotificationPermissionStatus();
+    const [status, key] = await Promise.all([
+      getNotificationPermissionStatus(),
+      getPersonalApiKey(),
+    ]);
     setPermStatus(status);
+    setHasPersonalKey(Boolean(key));
   }, []);
 
   useEffect(() => {
@@ -79,25 +87,6 @@ export default function SettingsScreen() {
     const mm = String(minuteInput).padStart(2, '0');
     setTimeModalOpen(false);
     await updateAppSettings({ remind_time: `${hh}:${mm}` });
-  };
-
-  const handleToggleBiometric = async (enable: boolean) => {
-    if (enable) {
-      const hasHw = await LocalAuthentication.hasHardwareAsync();
-      const enrolled = await LocalAuthentication.isEnrolledAsync();
-      if (!hasHw || !enrolled) {
-        Alert.alert(
-          'Biometrics unavailable',
-          'Please set up Face ID, Touch ID, or fingerprint unlock in your device settings first.'
-        );
-        return;
-      }
-      const auth = await LocalAuthentication.authenticateAsync({
-        promptMessage: 'Confirm biometrics to enable app lock',
-      });
-      if (!auth.success) return;
-    }
-    await updateAppSettings({ biometric_lock: enable });
   };
 
   const handleExportBackup = async () => {
@@ -268,17 +257,45 @@ export default function SettingsScreen() {
       <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
         <View style={styles.settingRow}>
           <View style={styles.rowTextWrap}>
-            <Text style={[styles.rowTitle, { color: theme.text }]}>Biometric app lock</Text>
+            <Text style={[styles.rowTitle, { color: theme.text }]}>Smart import (optional)</Text>
             <Text style={[styles.rowSubtitle, { color: theme.textMuted }]}>
-              Require Face ID or fingerprint on open
+              Off by default. Uses INTERNET permission only when you tap Send on the Smart import
+              preview to classify column headers using up to 5 scrambled sample rows.
             </Text>
           </View>
           <Switch
-            value={settings.biometric_lock}
-            onValueChange={handleToggleBiometric}
+            value={settings.smart_import_enabled}
+            onValueChange={(val) => updateAppSettings({ smart_import_enabled: val })}
             trackColor={{ false: theme.border, true: theme.primary }}
           />
         </View>
+
+        {settings.smart_import_enabled && (
+          <>
+            <View style={[styles.divider, { backgroundColor: theme.border }]} />
+            <Pressable
+              onPress={async () => {
+                const existing = await getPersonalApiKey();
+                setApiKeyInput(existing ?? '');
+                setApiKeyModalOpen(true);
+              }}
+              style={styles.settingRow}
+              accessibilityRole="button"
+            >
+              <View style={styles.rowTextWrap}>
+                <Text style={[styles.rowTitle, { color: theme.text }]}>
+                  Personal API key (optional)
+                </Text>
+                <Text style={[styles.rowSubtitle, { color: theme.textMuted }]}>
+                  {hasPersonalKey
+                    ? 'Stored securely on device via SecureStore'
+                    : 'Use your own Gemini API key instead of the proxy'}
+                </Text>
+              </View>
+              <Ionicons name="key-outline" size={20} color={theme.textMuted} />
+            </Pressable>
+          </>
+        )}
       </View>
 
       {/* Data & Backup Section */}
@@ -416,13 +433,65 @@ export default function SettingsScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Personal API Key Modal */}
+      <Modal
+        visible={apiKeyModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setApiKeyModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.surface }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Personal API Key</Text>
+            <Text style={[styles.rowSubtitle, { color: theme.textSecondary }]}>
+              Stored encrypted in device SecureStore. Leave blank to clear and use the default
+              proxy.
+            </Text>
+            <TextInput
+              value={apiKeyInput}
+              onChangeText={setApiKeyInput}
+              placeholder="Paste Gemini API key"
+              placeholderTextColor={theme.textMuted}
+              secureTextEntry
+              autoCapitalize="none"
+              style={{
+                borderWidth: 1,
+                borderColor: theme.border,
+                borderRadius: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                color: theme.text,
+              }}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setApiKeyModalOpen(false)}
+                style={[styles.modalBtn, { borderColor: theme.border, borderWidth: 1 }]}
+              >
+                <Text style={{ color: theme.text, fontWeight: '600' }}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={async () => {
+                  await setPersonalApiKey(apiKeyInput);
+                  setHasPersonalKey(apiKeyInput.trim().length > 0);
+                  setApiKeyModalOpen(false);
+                }}
+                style={[styles.modalBtn, { backgroundColor: theme.primary }]}
+              >
+                <Text style={{ color: theme.primaryText, fontWeight: '600' }}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: 16, gap: 10, paddingBottom: 40 },
+  content: { padding: 16, gap: 10, paddingBottom: 104 },
   sectionHeader: {
     fontSize: 12,
     fontWeight: '700',

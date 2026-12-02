@@ -1,6 +1,35 @@
 import * as SQLite from 'expo-sqlite';
 
+import { computeHeaderFingerprint } from '@/src/pdf/fingerprint';
+import { ColumnField } from './types';
+
 const DB_NAME = 'emi_reminder.db';
+
+const BAJAJ_FLEXI_HEADERS = [
+  'Instl. No.',
+  'Due Date',
+  'Opening Principal',
+  'Instl. Amt.',
+  'Principal',
+  'Interest',
+  'Closing Principal',
+  'Annualized Rate',
+  'Instl. Type',
+  'Total Amt. Due',
+];
+
+const BAJAJ_FLEXI_MAPPING: ColumnField[] = [
+  'instl_no',
+  'due_date',
+  'opening_principal',
+  'amount',
+  'principal',
+  'interest',
+  'balance',
+  'rate',
+  'instl_type',
+  'total_amt_due',
+];
 
 let dbInstance: SQLite.SQLiteDatabase | null = null;
 let initPromise: Promise<SQLite.SQLiteDatabase> | null = null;
@@ -64,5 +93,36 @@ async function initializeSchema(db: SQLite.SQLiteDatabase): Promise<void> {
 
     INSERT OR IGNORE INTO settings (id, remind_days_before, remind_time, biometric_lock, battery_prompt_shown)
     VALUES (1, '[1,0]', '09:00', 0, 0);
+
+    CREATE TABLE IF NOT EXISTS column_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      header_fingerprint TEXT NOT NULL UNIQUE,
+      mapping TEXT NOT NULL,
+      date_format TEXT NOT NULL DEFAULT 'DMY',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_column_templates_fingerprint ON column_templates(header_fingerprint);
   `);
+
+  // Safe migration for smart_import_enabled on existing installs
+  const cols = await db.getAllAsync<{ name: string }>('PRAGMA table_info(settings)');
+  if (!cols.some((c) => c.name === 'smart_import_enabled')) {
+    await db.execAsync('ALTER TABLE settings ADD COLUMN smart_import_enabled INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  // Seed built-in Bajaj Flexi template
+  const bajajFingerprint = computeHeaderFingerprint(BAJAJ_FLEXI_HEADERS);
+  await db.runAsync(
+    `INSERT OR IGNORE INTO column_templates (name, header_fingerprint, mapping, date_format, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [
+      'Bajaj Finserv Flexi Loan',
+      bajajFingerprint,
+      JSON.stringify(BAJAJ_FLEXI_MAPPING),
+      'DMY',
+      '2025-01-01T00:00:00.000Z',
+    ]
+  );
 }

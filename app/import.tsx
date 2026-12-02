@@ -1,6 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
+import { readAsStringAsync } from 'expo-file-system/legacy';
 import { useRouter } from 'expo-router';
 import React, { useMemo, useRef, useState } from 'react';
 import {
@@ -9,17 +10,31 @@ import {
   FlatList,
   Modal,
   Pressable,
-  SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { MapColumnsView } from '@/src/components/MapColumnsView';
 import { PdfReaderRequest, PdfReaderWebView } from '@/src/components/PdfReaderWebView';
+import { SmartImportConsentModal } from '@/src/components/SmartImportConsentModal';
 import { TypeChip } from '@/src/components/TypeChip';
-import { NewInstallment } from '@/src/db/types';
+import { getTemplateByFingerprint, saveColumnTemplate } from '@/src/db/queries';
+import { ColumnField, DateFormatPreference, NewInstallment } from '@/src/db/types';
 import { parseBajajSchedule, ParsedScheduleResult, PdfPages } from '@/src/pdf/parser';
+import { RedactedTablePayload, redactTableForSmartImport } from '@/src/pdf/redact';
+import {
+  applyColumnMapping,
+  ExtractedTable,
+  extractTableFromPdfPages,
+  parseFlexibleDate,
+  parseTextTable,
+} from '@/src/pdf/rowFinder';
+import { requestSmartColumnMapping, smartResponseToMapping } from '@/src/pdf/smartImport';
+import { validateInstallments } from '@/src/pdf/validator';
 import { useAppStore } from '@/src/store/useAppStore';
 import { useAppTheme } from '@/src/theme/useAppTheme';
 import { formatFullDate } from '@/src/utils/dates';
@@ -27,14 +42,50 @@ import { formatINR } from '@/src/utils/format';
 
 type Step = 1 | 2 | 3;
 
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(''));
+}
+
+async function readPdfAsBase64(uri: string): Promise<string> {
+  try {
+    return await new File(uri).base64();
+  } catch {
+    // Fall through
+  }
+  try {
+    return await readAsStringAsync(uri, { encoding: 'base64' });
+  } catch {
+    // Fall through (e.g. Expo Go scoped filePermission check on cache/DocumentPicker)
+  }
+  const response = await fetch(uri);
+  const buffer = await response.arrayBuffer();
+  return bytesToBase64(new Uint8Array(buffer));
+}
+
+function addMonthsISO(isoDate: string, monthsToAdd: number): string {
+  const [y, m, d] = isoDate.split('-').map((n) => Number.parseInt(n, 10));
+  const target = new Date(Date.UTC(y, m - 1 + monthsToAdd, 1));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(d, lastDay);
+  return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
 export default function ImportScreen() {
   const theme = useAppTheme();
   const router = useRouter();
   const existingLoan = useAppStore((s) => s.loan);
+  const settings = useAppStore((s) => s.settings);
   const importSchedule = useAppStore((s) => s.importSchedule);
 
   const [step, setStep] = useState<Step>(1);
   const [parsing, setParsing] = useState(false);
+  const [pageProgress, setPageProgress] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -46,6 +97,24 @@ export default function ImportScreen() {
   const [passwordModalVisible, setPasswordModalVisible] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordIncorrect, setPasswordIncorrect] = useState(false);
+
+  // Stage 4: Map Columns state
+  const [mappingTable, setMappingTable] = useState<ExtractedTable | null>(null);
+  const [columnMapping, setColumnMapping] = useState<ColumnField[]>([]);
+  const [dateFormat, setDateFormat] = useState<DateFormatPreference>('DMY');
+
+  // Stage 5: Smart Import consent state
+  const [consentVisible, setConsentVisible] = useState(false);
+  const [redactedPayload, setRedactedPayload] = useState<RedactedTablePayload | null>(null);
+  const [smartLoading, setSmartLoading] = useState(false);
+
+  // Fallbacks: Paste table text & Enter manually
+  const [pasteModalVisible, setPasteModalVisible] = useState(false);
+  const [pastedText, setPastedText] = useState('');
+  const [manualModalVisible, setManualModalVisible] = useState(false);
+  const [manualStartDate, setManualStartDate] = useState('');
+  const [manualEmiAmount, setManualEmiAmount] = useState('');
+  const [manualMonths, setManualMonths] = useState('');
 
   const [parsed, setParsed] = useState<ParsedScheduleResult | null>(null);
   const [scheduledCount, setScheduledCount] = useState(0);
@@ -71,8 +140,53 @@ export default function ImportScreen() {
     return `${first} – ${last}`;
   }, [parsed]);
 
+  const openMapColumns = (table: ExtractedTable, mapping: ColumnField[], fmt: DateFormatPreference) => {
+    setMappingTable(table);
+    setColumnMapping(mapping);
+    setDateFormat(fmt);
+  };
+
+  const runTablePipeline = async (table: ExtractedTable) => {
+    // Stage 2: Check saved template by header fingerprint (no taps, no network)
+    if (table.headerFingerprint) {
+      const savedTemplate = await getTemplateByFingerprint(table.headerFingerprint);
+      if (savedTemplate && savedTemplate.mapping.length === table.headers.length) {
+        const applied = applyColumnMapping(
+          table.rows,
+          savedTemplate.mapping,
+          savedTemplate.date_format,
+          table.metadata
+        );
+        if (!applied.missingRequired && applied.result.rows.length > 0) {
+          setParsed(applied.result);
+          setMappingTable(null);
+          setStep(2);
+          return;
+        }
+      }
+    }
+
+    // Stage 3: Content-based row finder + guessed mapping
+    const guessed = applyColumnMapping(
+      table.rows,
+      table.guessedMapping,
+      table.detectedDateFormat,
+      table.metadata
+    );
+    if (!guessed.missingRequired && guessed.result.warnings.length === 0 && guessed.result.rows.length > 0) {
+      setParsed(guessed.result);
+      setMappingTable(null);
+      setStep(2);
+      return;
+    }
+
+    // Stage 4: Show Map Columns screen with guesses pre-filled
+    openMapColumns(table, table.guessedMapping, table.detectedDateFormat);
+  };
+
   const handlePickPdf = async () => {
     setErrorMsg(null);
+    setPageProgress(null);
     try {
       const res = await DocumentPicker.getDocumentAsync({
         type: 'application/pdf',
@@ -85,36 +199,54 @@ export default function ImportScreen() {
 
       const asset = res.assets[0];
       setParsing(true);
-      const base64 = await new File(asset.uri).base64();
+      const base64 = await readPdfAsBase64(asset.uri);
       pdfBase64Ref.current = base64;
 
       requestSeq.current += 1;
       setReaderRequest({ id: requestSeq.current, base64 });
     } catch (err) {
       setParsing(false);
+      setPageProgress(null);
       setErrorMsg(err instanceof Error ? err.message : 'Could not read the selected PDF.');
     }
   };
 
-  const handlePdfSuccess = (pages: PdfPages) => {
+  const handlePdfSuccess = async (pages: PdfPages) => {
     setParsing(false);
+    setPageProgress(null);
     setPasswordModalVisible(false);
     setPasswordInput('');
     pdfBase64Ref.current = null;
 
-    const result = parseBajajSchedule(pages);
-    if (result.rows.length === 0) {
+    // Preserve identical Bajaj Flexi behavior when Bajaj parser matches
+    const bajajResult = parseBajajSchedule(pages);
+    if (bajajResult.rows.length > 0 && bajajResult.warnings.length === 0) {
+      setParsed(bajajResult);
+      setMappingTable(null);
+      setStep(2);
+      return;
+    }
+
+    const extracted = extractTableFromPdfPages(pages);
+    if (!extracted) {
+      if (bajajResult.rows.length > 0) {
+        setParsed(bajajResult);
+        setMappingTable(null);
+        setStep(2);
+        return;
+      }
       setErrorMsg(
-        'No installment rows were found. Please ensure this is a Bajaj Finserv repayment schedule PDF.'
+        'No installment rows were found. Try "Paste table text" or "Enter manually" below.'
       );
       return;
     }
-    setParsed(result);
-    setStep(2);
+
+    await runTablePipeline(extracted);
   };
 
   const handlePasswordRequired = (incorrect: boolean) => {
     setParsing(false);
+    setPageProgress(null);
     setPasswordIncorrect(incorrect);
     setPasswordModalVisible(true);
   };
@@ -135,10 +267,155 @@ export default function ImportScreen() {
 
   const handleReaderError = (message: string) => {
     setParsing(false);
+    setPageProgress(null);
     setPasswordModalVisible(false);
     setPasswordInput('');
     pdfBase64Ref.current = null;
     setErrorMsg(message);
+  };
+
+  const handleConfirmMapping = async () => {
+    if (!mappingTable) return;
+    const applied = applyColumnMapping(
+      mappingTable.rows,
+      columnMapping,
+      dateFormat,
+      mappingTable.metadata
+    );
+    if (applied.missingRequired || applied.result.rows.length === 0) {
+      Alert.alert('Mapping incomplete', 'Please map at least Due date and Amount.');
+      return;
+    }
+
+    // Save template for zero-tap future imports
+    if (mappingTable.headerFingerprint) {
+      try {
+        await saveColumnTemplate({
+          name: `Custom (${mappingTable.headers.slice(0, 3).join(', ')})`,
+          header_fingerprint: mappingTable.headerFingerprint,
+          mapping: columnMapping,
+          date_format: dateFormat,
+        });
+      } catch {
+        // Non-fatal if template save fails
+      }
+    }
+
+    setParsed(applied.result);
+    setMappingTable(null);
+    setStep(2);
+  };
+
+  const handleOpenSmartImport = () => {
+    if (!mappingTable) return;
+    const payload = redactTableForSmartImport(mappingTable.headers, mappingTable.rows);
+    setRedactedPayload(payload);
+    setConsentVisible(true);
+  };
+
+  const handleSendSmartImport = async () => {
+    if (!mappingTable || !redactedPayload) return;
+    setSmartLoading(true);
+    const response = await requestSmartColumnMapping(redactedPayload);
+    setSmartLoading(false);
+    setConsentVisible(false);
+
+    if (!response) {
+      Alert.alert(
+        'Smart import unavailable',
+        'Could not reach Smart import (offline, timed out, or invalid response). Please map columns manually.'
+      );
+      return;
+    }
+
+    const nextMapping = smartResponseToMapping(mappingTable.headers.length, response);
+    const nextFormat = response.date_format === 'AUTO' ? mappingTable.detectedDateFormat : response.date_format;
+    setColumnMapping(nextMapping);
+    setDateFormat(nextFormat);
+
+    const applied = applyColumnMapping(mappingTable.rows, nextMapping, nextFormat, mappingTable.metadata);
+    if (!applied.missingRequired && applied.result.rows.length > 0) {
+      if (mappingTable.headerFingerprint) {
+        try {
+          await saveColumnTemplate({
+            name: `Smart (${mappingTable.headers.slice(0, 3).join(', ')})`,
+            header_fingerprint: mappingTable.headerFingerprint,
+            mapping: nextMapping,
+            date_format: nextFormat,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+      setParsed(applied.result);
+      setMappingTable(null);
+      setStep(2);
+    }
+  };
+
+  const handlePasteSubmit = async () => {
+    const extracted = parseTextTable(pastedText);
+    if (!extracted) {
+      Alert.alert('No table found', 'Could not find rows with dates and amounts in the pasted text.');
+      return;
+    }
+    setPasteModalVisible(false);
+    setPastedText('');
+    setErrorMsg(null);
+    await runTablePipeline(extracted);
+  };
+
+  const handleManualSubmit = () => {
+    const isoStart = parseFlexibleDate(manualStartDate.trim(), 'DMY');
+    const emi = Number.parseFloat(manualEmiAmount.replace(/,/g, '').trim());
+    const months = Number.parseInt(manualMonths.trim(), 10);
+
+    if (!isoStart) {
+      Alert.alert('Invalid date', 'Enter the first due date as DD/MM/YYYY or YYYY-MM-DD.');
+      return;
+    }
+    if (!Number.isFinite(emi) || emi <= 0) {
+      Alert.alert('Invalid amount', 'Enter a positive EMI amount.');
+      return;
+    }
+    if (!Number.isInteger(months) || months < 1 || months > 360) {
+      Alert.alert('Invalid months', 'Enter a number of months between 1 and 360.');
+      return;
+    }
+
+    const rows: NewInstallment[] = [];
+    for (let i = 0; i < months; i++) {
+      rows.push({
+        instl_no: i + 1,
+        due_date: addMonthsISO(isoStart, i),
+        opening_principal: 0,
+        instl_amt: emi,
+        principal: 0,
+        interest: 0,
+        closing_principal: 0,
+        total_amt_due: emi,
+        rate: null,
+        instl_type: 'EMI',
+        kind: 'MIXED',
+      });
+    }
+
+    const warnings = validateInstallments(rows);
+    setManualModalVisible(false);
+    setManualStartDate('');
+    setManualEmiAmount('');
+    setManualMonths('');
+    setErrorMsg(null);
+    setParsed({
+      metadata: {
+        customerMasked: '••••',
+        agreementNoMasked: 'Manual',
+        tenor: months,
+      },
+      rows,
+      warnings,
+    });
+    setStep(2);
   };
 
   const commitImport = async () => {
@@ -218,6 +495,7 @@ export default function ImportScreen() {
       <PdfReaderWebView
         request={readerRequest}
         onSuccess={handlePdfSuccess}
+        onProgress={(pageNum, numPages) => setPageProgress(`Reading page ${pageNum} of ${numPages}...`)}
         onPasswordRequired={handlePasswordRequired}
         onError={handleReaderError}
       />
@@ -273,18 +551,35 @@ export default function ImportScreen() {
         })}
       </View>
 
-      {/* Step 1: Choose File */}
-      {step === 1 && (
+      {/* Step 1: Choose File or Map Columns */}
+      {step === 1 && mappingTable && (
         <View style={styles.stepContent}>
+          <MapColumnsView
+            table={mappingTable}
+            mapping={columnMapping}
+            dateFormat={dateFormat}
+            smartImportEnabled={settings.smart_import_enabled}
+            onChangeMapping={setColumnMapping}
+            onChangeDateFormat={setDateFormat}
+            onTrySmartImport={handleOpenSmartImport}
+            onBack={() => setMappingTable(null)}
+            onConfirm={handleConfirmMapping}
+          />
+        </View>
+      )}
+
+      {step === 1 && !mappingTable && (
+        <ScrollView style={styles.stepContent} contentContainerStyle={{ paddingBottom: 24 }}>
           <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
             <View style={[styles.iconBadge, { backgroundColor: theme.primarySoft }]}>
               <Ionicons name="document-text-outline" size={36} color={theme.primary} />
             </View>
             <Text style={[styles.cardTitle, { color: theme.text }]}>
-              Bajaj Finserv Repayment Schedule
+              Loan Repayment Schedule
             </Text>
             <Text style={[styles.cardSubtitle, { color: theme.textSecondary }]}>
-              Select your repayment schedule PDF. We’ll extract every due date and amount locally.
+              Select your repayment schedule PDF from any lender. We’ll extract every due date and
+              amount locally.
             </Text>
 
             <Pressable
@@ -295,7 +590,14 @@ export default function ImportScreen() {
               accessibilityLabel="Select repayment schedule PDF"
             >
               {parsing ? (
-                <ActivityIndicator color={theme.primaryText} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <ActivityIndicator color={theme.primaryText} />
+                  {pageProgress && (
+                    <Text style={[styles.primaryBtnText, { color: theme.primaryText }]}>
+                      {pageProgress}
+                    </Text>
+                  )}
+                </View>
               ) : (
                 <>
                   <Ionicons name="folder-open-outline" size={20} color={theme.primaryText} />
@@ -305,6 +607,25 @@ export default function ImportScreen() {
                 </>
               )}
             </Pressable>
+
+            <View style={styles.fallbackRow}>
+              <Pressable
+                onPress={() => setPasteModalVisible(true)}
+                style={[styles.fallbackBtn, { borderColor: theme.border, backgroundColor: theme.surfaceSecondary }]}
+                accessibilityRole="button"
+              >
+                <Ionicons name="clipboard-outline" size={16} color={theme.text} />
+                <Text style={[styles.fallbackBtnText, { color: theme.text }]}>Paste table text</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setManualModalVisible(true)}
+                style={[styles.fallbackBtn, { borderColor: theme.border, backgroundColor: theme.surfaceSecondary }]}
+                accessibilityRole="button"
+              >
+                <Ionicons name="create-outline" size={16} color={theme.text} />
+                <Text style={[styles.fallbackBtnText, { color: theme.text }]}>Enter manually</Text>
+              </Pressable>
+            </View>
 
             <View style={[styles.privacyBox, { backgroundColor: theme.surfaceSecondary }]}>
               <Ionicons name="shield-checkmark-outline" size={18} color={theme.success} />
@@ -319,7 +640,7 @@ export default function ImportScreen() {
               </View>
             )}
           </View>
-        </View>
+        </ScrollView>
       )}
 
       {/* Step 2: Preview */}
@@ -456,6 +777,112 @@ export default function ImportScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Paste Table Text Modal */}
+      <Modal
+        visible={pasteModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPasteModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.surface }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Paste table text</Text>
+            <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
+              Paste copied rows from your bank statement or PDF. Works with or without a header row.
+            </Text>
+            <TextInput
+              value={pastedText}
+              onChangeText={setPastedText}
+              placeholder="e.g. 1  05-Jun-2026  12,500"
+              placeholderTextColor={theme.textMuted}
+              multiline
+              numberOfLines={6}
+              textAlignVertical="top"
+              style={[
+                styles.input,
+                { color: theme.text, borderColor: theme.border, minHeight: 130 },
+              ]}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setPasteModalVisible(false)}
+                style={[styles.secondaryBtn, { borderColor: theme.border }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={handlePasteSubmit}
+                style={[styles.confirmBtn, { backgroundColor: theme.primary }]}
+              >
+                <Text style={[styles.primaryBtnText, { color: theme.primaryText }]}>Parse</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Enter Manually Modal */}
+      <Modal
+        visible={manualModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setManualModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, { backgroundColor: theme.surface }]}>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Enter schedule manually</Text>
+            <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
+              Generates a fixed monthly EMI schedule on your device.
+            </Text>
+            <TextInput
+              value={manualStartDate}
+              onChangeText={setManualStartDate}
+              placeholder="First due date (DD/MM/YYYY)"
+              placeholderTextColor={theme.textMuted}
+              style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+            />
+            <TextInput
+              value={manualEmiAmount}
+              onChangeText={setManualEmiAmount}
+              placeholder="EMI amount (e.g. 12500)"
+              placeholderTextColor={theme.textMuted}
+              keyboardType="numeric"
+              style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+            />
+            <TextInput
+              value={manualMonths}
+              onChangeText={setManualMonths}
+              placeholder="Number of months (e.g. 24)"
+              placeholderTextColor={theme.textMuted}
+              keyboardType="number-pad"
+              style={[styles.input, { color: theme.text, borderColor: theme.border }]}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setManualModalVisible(false)}
+                style={[styles.secondaryBtn, { borderColor: theme.border }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: theme.text }]}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={handleManualSubmit}
+                style={[styles.confirmBtn, { backgroundColor: theme.primary }]}
+              >
+                <Text style={[styles.primaryBtnText, { color: theme.primaryText }]}>Generate</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <SmartImportConsentModal
+        visible={consentVisible}
+        payload={redactedPayload}
+        loading={smartLoading}
+        onCancel={() => setConsentVisible(false)}
+        onSend={handleSendSmartImport}
+      />
     </SafeAreaView>
   );
 }
@@ -517,6 +944,23 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   primaryBtnText: { fontSize: 15, fontWeight: '600' },
+  fallbackRow: {
+    flexDirection: 'row',
+    gap: 10,
+    width: '100%',
+  },
+  fallbackBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+  },
+  fallbackBtnText: { fontSize: 13, fontWeight: '600' },
   privacyBox: {
     flexDirection: 'row',
     alignItems: 'center',

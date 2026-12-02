@@ -1,10 +1,14 @@
 import { getDatabase } from './schema';
 import {
   AppSettings,
+  ColumnField,
+  ColumnTemplate,
+  DateFormatPreference,
   DEFAULT_SETTINGS,
   Installment,
   InstallmentKind,
   LoanInfo,
+  NewColumnTemplate,
   NewInstallment,
   NewLoanInfo,
 } from './types';
@@ -34,6 +38,7 @@ interface RawSettingsRow {
   remind_time: string;
   biometric_lock: number;
   battery_prompt_shown: number;
+  smart_import_enabled?: number;
 }
 
 function mapInstallment(row: RawInstallmentRow): Installment {
@@ -88,6 +93,7 @@ export async function getSettings(): Promise<AppSettings> {
     remind_time: row.remind_time || DEFAULT_SETTINGS.remind_time,
     biometric_lock: row.biometric_lock === 1,
     battery_prompt_shown: row.battery_prompt_shown === 1,
+    smart_import_enabled: row.smart_import_enabled === 1,
   };
 }
 
@@ -97,18 +103,20 @@ export async function updateSettings(partial: Partial<AppSettings>): Promise<App
   const next: AppSettings = { ...current, ...partial };
 
   await db.runAsync(
-    `INSERT INTO settings (id, remind_days_before, remind_time, biometric_lock, battery_prompt_shown)
-     VALUES (1, ?, ?, ?, ?)
+    `INSERT INTO settings (id, remind_days_before, remind_time, biometric_lock, battery_prompt_shown, smart_import_enabled)
+     VALUES (1, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        remind_days_before = excluded.remind_days_before,
        remind_time = excluded.remind_time,
        biometric_lock = excluded.biometric_lock,
-       battery_prompt_shown = excluded.battery_prompt_shown`,
+       battery_prompt_shown = excluded.battery_prompt_shown,
+       smart_import_enabled = excluded.smart_import_enabled`,
     [
       JSON.stringify(next.remind_days_before),
       next.remind_time,
       next.biometric_lock ? 1 : 0,
       next.battery_prompt_shown ? 1 : 0,
+      next.smart_import_enabled ? 1 : 0,
     ]
   );
 
@@ -286,19 +294,92 @@ export async function restoreBackupData(payload: BackupPayload): Promise<void> {
     }
 
     await db.runAsync(
-      `INSERT INTO settings (id, remind_days_before, remind_time, biometric_lock, battery_prompt_shown)
-       VALUES (1, ?, ?, ?, ?)
+      `INSERT INTO settings (id, remind_days_before, remind_time, biometric_lock, battery_prompt_shown, smart_import_enabled)
+       VALUES (1, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          remind_days_before = excluded.remind_days_before,
          remind_time = excluded.remind_time,
          biometric_lock = excluded.biometric_lock,
-         battery_prompt_shown = excluded.battery_prompt_shown`,
+         battery_prompt_shown = excluded.battery_prompt_shown,
+         smart_import_enabled = excluded.smart_import_enabled`,
       [
         JSON.stringify(payload.settings.remind_days_before),
         payload.settings.remind_time,
         payload.settings.biometric_lock ? 1 : 0,
         payload.settings.battery_prompt_shown ? 1 : 0,
+        payload.settings.smart_import_enabled ? 1 : 0,
       ]
     );
   });
+}
+
+interface RawTemplateRow {
+  id: number;
+  name: string;
+  header_fingerprint: string;
+  mapping: string;
+  date_format: string;
+  created_at: string;
+}
+
+function mapTemplate(row: RawTemplateRow): ColumnTemplate {
+  let mapping: ColumnField[] = [];
+  try {
+    const parsed = JSON.parse(row.mapping);
+    if (Array.isArray(parsed)) {
+      mapping = parsed.filter((x): x is ColumnField => typeof x === 'string');
+    }
+  } catch {
+    mapping = [];
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    header_fingerprint: row.header_fingerprint,
+    mapping,
+    date_format: (row.date_format || 'DMY') as DateFormatPreference,
+    created_at: row.created_at,
+  };
+}
+
+export async function getTemplateByFingerprint(fingerprint: string): Promise<ColumnTemplate | null> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<RawTemplateRow>(
+    'SELECT * FROM column_templates WHERE header_fingerprint = ?',
+    [fingerprint]
+  );
+  return row ? mapTemplate(row) : null;
+}
+
+export async function getAllColumnTemplates(): Promise<ColumnTemplate[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<RawTemplateRow>(
+    'SELECT * FROM column_templates ORDER BY id DESC'
+  );
+  return rows.map(mapTemplate);
+}
+
+export async function saveColumnTemplate(template: NewColumnTemplate): Promise<ColumnTemplate> {
+  const db = await getDatabase();
+  const now = new Date().toISOString();
+  await db.runAsync(
+    `INSERT INTO column_templates (name, header_fingerprint, mapping, date_format, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(header_fingerprint) DO UPDATE SET
+       name = excluded.name,
+       mapping = excluded.mapping,
+       date_format = excluded.date_format`,
+    [
+      template.name,
+      template.header_fingerprint,
+      JSON.stringify(template.mapping),
+      template.date_format,
+      now,
+    ]
+  );
+  const saved = await getTemplateByFingerprint(template.header_fingerprint);
+  if (!saved) {
+    throw new Error('Failed to retrieve saved column template.');
+  }
+  return saved;
 }

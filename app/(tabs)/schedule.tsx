@@ -129,7 +129,7 @@ const styles = StyleSheet.create({
   filterText: { fontSize: 13 },
   listContent: {
     paddingHorizontal: 16,
-    paddingBottom: 32,
+    paddingBottom: 104,
   },
   sectionHeader: {
     paddingVertical: 10,

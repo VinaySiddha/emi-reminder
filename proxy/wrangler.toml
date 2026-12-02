@@ -1,0 +1,8 @@
+name = "emi-reminder-smart-import-proxy"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+# Bind a KV namespace for per-install daily rate limiting:
+# [[kv_namespaces]]
+# binding = "RATE_LIMIT"
+# id = "YOUR_KV_NAMESPACE_ID"

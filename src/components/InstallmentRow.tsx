@@ -114,7 +114,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 16,
     paddingVertical: 14,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     gap: 10,
   },
@@ -137,7 +137,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 20,
-    borderRadius: 14,
+    borderRadius: 16,
     marginRight: 8,
   },
   swipeText: {

@@ -28,13 +28,18 @@ Notifications.setNotificationHandler({
 
 export async function ensureNotificationChannel(): Promise<void> {
   if (Platform.OS !== 'android') return;
-  await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_ID, {
-    name: 'EMI reminders',
-    importance: Notifications.AndroidImportance.HIGH,
-    vibrationPattern: [0, 250, 250, 250],
-    lightColor: '#1F4FD8',
-    sound: 'default',
-  });
+  try {
+    await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_ID, {
+      name: 'EMI reminders',
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#1F4FD8',
+    });
+  } catch (error) {
+    // Expo Go on Android (SDK 53+) can reject setNotificationChannelAsync with an NPE;
+    // avoid crashing app startup when running outside a development/release build.
+    console.warn('Failed to configure notification channel:', error);
+  }
 }
 
 export async function requestNotificationPermissions(): Promise<boolean> {
@@ -145,7 +150,7 @@ export async function rescheduleUpcomingNotifications(
         content: {
           title,
           body,
-          sound: 'default',
+          sound: true,
           data: { installmentId: item.id, dueDate: item.due_date },
         },
         trigger: {

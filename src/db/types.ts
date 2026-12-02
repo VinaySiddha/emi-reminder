@@ -53,6 +53,7 @@ export interface AppSettings {
   remind_time: string; // HH:mm
   biometric_lock: boolean;
   battery_prompt_shown: boolean;
+  smart_import_enabled: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -60,4 +61,36 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remind_time: '09:00',
   biometric_lock: false,
   battery_prompt_shown: false,
+  smart_import_enabled: false,
 };
+
+export type ColumnField =
+  | 'ignore'
+  | 'instl_no'
+  | 'due_date'
+  | 'amount'
+  | 'principal'
+  | 'interest'
+  | 'balance'
+  | 'opening_principal'
+  | 'rate'
+  | 'instl_type'
+  | 'total_amt_due';
+
+export type DateFormatPreference = 'DMY' | 'MDY' | 'YMD' | 'AUTO';
+
+export interface ColumnTemplate {
+  id: number;
+  name: string;
+  header_fingerprint: string;
+  mapping: ColumnField[];
+  date_format: DateFormatPreference;
+  created_at: string;
+}
+
+export interface NewColumnTemplate {
+  name: string;
+  header_fingerprint: string;
+  mapping: ColumnField[];
+  date_format: DateFormatPreference;
+}
